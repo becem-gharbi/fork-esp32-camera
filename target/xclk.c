@@ -69,7 +69,18 @@ esp_err_t camera_enable_out_clock(const camera_config_t* config)
 void camera_disable_out_clock()
 {
     if (g_ledc_channel != NO_CAMERA_LEDC_CHANNEL) {
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6,0,0)
+        // De-configure the channel to release the occupied GPIO. ledc_stop()
+        // only stops the output; the GPIO reservation persists and breaks the
+        // next camera re-initialization (the channel cannot be re-configured).
+        ledc_channel_config_t ch_conf = {0};
+        ch_conf.speed_mode = LEDC_LOW_SPEED_MODE;
+        ch_conf.channel = g_ledc_channel;
+        ch_conf.deconfigure = true;
+        ledc_channel_config(&ch_conf);
+#else
         ledc_stop(LEDC_LOW_SPEED_MODE, g_ledc_channel, 0);
+#endif
         g_ledc_channel = NO_CAMERA_LEDC_CHANNEL;
     }
 }
