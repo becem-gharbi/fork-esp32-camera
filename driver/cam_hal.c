@@ -57,6 +57,11 @@
 
 static const char *TAG = "cam_hal";
 static cam_obj_t *cam_obj = NULL;
+/* Event-queue overflow is detected in the IRAM ISR, but logging has to stay
+ * out of interrupt context: a concurrent flash write/erase disables the cache
+ * and the ISR would dereference warning strings stored in flash. */
+static volatile bool g_event_overflow_eof = false;
+static volatile bool g_event_overflow_vsync = false;
 #if defined(CONFIG_CAMERA_PSRAM_DMA)
 #define CAMERA_PSRAM_DMA_ENABLED CONFIG_CAMERA_PSRAM_DMA
 #else
@@ -254,13 +259,11 @@ void IRAM_ATTR ll_cam_send_event(cam_obj_t *cam, cam_event_t cam_event, BaseType
     if (xQueueSendFromISR(cam->event_queue, (void *)&cam_event, HPTaskAwoken) != pdTRUE) {
         ll_cam_stop(cam);
         cam->state = CAM_STATE_IDLE;
-#if CAM_LOG_SPAM_EVERY_FRAME
-        ESP_DRAM_LOGD(TAG, "EV-%s-OVF", cam_event==CAM_IN_SUC_EOF_EVENT ? "EOF" : "VSYNC");
-#else
-        static uint16_t ovf_cnt = 0;
-        CAM_WARN_THROTTLE(ovf_cnt,
-                          cam_event==CAM_IN_SUC_EOF_EVENT ? "EV-EOF-OVF" : "EV-VSYNC-OVF");
-#endif
+        if (cam_event == CAM_IN_SUC_EOF_EVENT) {
+            g_event_overflow_eof = true;
+        } else {
+            g_event_overflow_vsync = true;
+        }
     }
 }
 
@@ -276,6 +279,24 @@ static void cam_task(void *arg)
 
     while (1) {
         xQueueReceive(cam_obj->event_queue, (void *)&cam_event, portMAX_DELAY);
+        if (g_event_overflow_vsync) {
+            g_event_overflow_vsync = false;
+#if CAM_LOG_SPAM_EVERY_FRAME
+            ESP_DRAM_LOGD(TAG, "EV-VSYNC-OVF");
+#else
+            static uint16_t ovf_vsync_cnt = 0;
+            CAM_WARN_THROTTLE(ovf_vsync_cnt, "EV-VSYNC-OVF");
+#endif
+        }
+        if (g_event_overflow_eof) {
+            g_event_overflow_eof = false;
+#if CAM_LOG_SPAM_EVERY_FRAME
+            ESP_DRAM_LOGD(TAG, "EV-EOF-OVF");
+#else
+            static uint16_t ovf_eof_cnt = 0;
+            CAM_WARN_THROTTLE(ovf_eof_cnt, "EV-EOF-OVF");
+#endif
+        }
         DBG_PIN_SET(1);
         switch (cam_obj->state) {
 
